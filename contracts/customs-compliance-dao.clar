@@ -8,6 +8,8 @@
 (define-constant ERR_VOTING_ENDED (err u105))
 (define-constant ERR_ALREADY_VOTED (err u106))
 (define-constant ERR_INSUFFICIENT_VOTES (err u107))
+(define-constant ERR_CANNOT_DELEGATE_TO_SELF (err u108))
+(define-constant ERR_INVALID_DELEGATE (err u109))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var standard-counter uint u0)
@@ -41,6 +43,11 @@
 (define-map votes
     {proposal-id: uint, voter: principal}
     {vote: bool, voting-power: uint}
+)
+
+(define-map delegations
+    principal
+    {delegate-to: principal, delegated-at: uint}
 )
 
 (define-map logistics-standards
@@ -104,22 +111,22 @@
             (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
             (member-info (unwrap! (map-get? members sender) ERR_NOT_MEMBER))
             (vote-key {proposal-id: proposal-id, voter: sender})
-            (voting-power (get voting-power member-info))
+            (effective-power (get-effective-voting-power sender))
         )
         (asserts! (<= stacks-block-height (get voting-end proposal)) ERR_VOTING_ENDED)
         (asserts! (is-none (map-get? votes vote-key)) ERR_ALREADY_VOTED)
         
         (map-set votes vote-key {
             vote: support,
-            voting-power: voting-power
+            voting-power: effective-power
         })
         
         (if support
             (map-set proposals proposal-id 
-                (merge proposal {yes-votes: (+ (get yes-votes proposal) voting-power)})
+                (merge proposal {yes-votes: (+ (get yes-votes proposal) effective-power)})
             )
             (map-set proposals proposal-id 
-                (merge proposal {no-votes: (+ (get no-votes proposal) voting-power)})
+                (merge proposal {no-votes: (+ (get no-votes proposal) effective-power)})
             )
         )
         (ok true)
@@ -229,5 +236,72 @@
             )
         })
         none
+    )
+)
+
+(define-public (delegate-voting-power (delegate-to principal))
+    (let
+        (
+            (sender tx-sender)
+            (member-info (unwrap! (map-get? members sender) ERR_NOT_MEMBER))
+        )
+        (asserts! (not (is-eq sender delegate-to)) ERR_CANNOT_DELEGATE_TO_SELF)
+        (asserts! (is-some (map-get? members delegate-to)) ERR_INVALID_DELEGATE)
+        
+        (map-set delegations sender {
+            delegate-to: delegate-to,
+            delegated-at: stacks-block-height
+        })
+        (ok true)
+    )
+)
+
+(define-public (revoke-delegation)
+    (let
+        (
+            (sender tx-sender)
+        )
+        (asserts! (is-some (map-get? delegations sender)) ERR_NOT_MEMBER)
+        (map-delete delegations sender)
+        (ok true)
+    )
+)
+
+(define-read-only (get-delegation (member principal))
+    (map-get? delegations member)
+)
+
+(define-read-only (get-effective-voting-power (member principal))
+    (let
+        (
+            (member-info (unwrap! (map-get? members member) u0))
+            (base-power (get voting-power member-info))
+        )
+        (match (map-get? delegations member)
+            delegation u0
+            base-power
+        )
+    )
+)
+
+(define-read-only (get-delegated-power (delegate principal))
+    (fold sum-delegated-power (list 
+        {member: CONTRACT_OWNER, power: u0}
+    ) u0)
+)
+
+(define-private (sum-delegated-power (item {member: principal, power: uint}) (accumulator uint))
+    (let
+        (
+            (member-delegation (map-get? delegations (get member item)))
+        )
+        (match member-delegation
+            delegation-info
+                (if (is-eq (get delegate-to delegation-info) (get member item))
+                    (+ accumulator (get power item))
+                    accumulator
+                )
+            accumulator
+        )
     )
 )
