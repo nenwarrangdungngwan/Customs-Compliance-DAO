@@ -10,18 +10,24 @@
 (define-constant ERR_INSUFFICIENT_VOTES (err u107))
 (define-constant ERR_CANNOT_DELEGATE_TO_SELF (err u108))
 (define-constant ERR_INVALID_DELEGATE (err u109))
+(define-constant ERR_INVALID_REPUTATION (err u110))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var standard-counter uint u0)
 (define-data-var min-voting-period uint u1440)
 (define-data-var quorum-threshold uint u3)
+(define-data-var reputation-multiplier-enabled bool false)
 
 (define-map members 
     principal 
     {
         community-name: (string-ascii 100),
         registered-at: uint,
-        voting-power: uint
+        voting-power: uint,
+        reputation-score: uint,
+        proposals-created: uint,
+        votes-cast: uint,
+        successful-proposals: uint
     }
 )
 
@@ -70,7 +76,11 @@
         (map-set members sender {
             community-name: community-name,
             registered-at: stacks-block-height,
-            voting-power: u1
+            voting-power: u1,
+            reputation-score: u0,
+            proposals-created: u0,
+            votes-cast: u0,
+            successful-proposals: u0
         })
         (ok true)
     )
@@ -99,6 +109,12 @@
             no-votes: u0,
             executed: false
         })
+        (map-set members sender
+            (merge member-info {
+                proposals-created: (+ (get proposals-created member-info) u1),
+                reputation-score: (+ (get reputation-score member-info) u10)
+            })
+        )
         (var-set proposal-counter new-id)
         (ok new-id)
     )
@@ -121,6 +137,13 @@
             voting-power: effective-power
         })
         
+        (map-set members sender
+            (merge member-info {
+                votes-cast: (+ (get votes-cast member-info) u1),
+                reputation-score: (+ (get reputation-score member-info) u5)
+            })
+        )
+        
         (if support
             (map-set proposals proposal-id 
                 (merge proposal {yes-votes: (+ (get yes-votes proposal) effective-power)})
@@ -138,6 +161,7 @@
         (
             (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
             (new-standard-id (+ (var-get standard-counter) u1))
+            (proposer-info (unwrap! (map-get? members (get proposer proposal)) ERR_NOT_MEMBER))
         )
         (asserts! (> stacks-block-height (get voting-end proposal)) ERR_VOTING_ENDED)
         (asserts! (not (get executed proposal)) ERR_INVALID_PROPOSAL)
@@ -155,6 +179,13 @@
             adopted-at: stacks-block-height,
             proposal-id: proposal-id
         })
+        
+        (map-set members (get proposer proposal)
+            (merge proposer-info {
+                successful-proposals: (+ (get successful-proposals proposer-info) u1),
+                reputation-score: (+ (get reputation-score proposer-info) u50)
+            })
+        )
         
         (var-set standard-counter new-standard-id)
         (ok new-standard-id)
@@ -174,11 +205,33 @@
     )
 )
 
+(define-public (update-reputation (member principal) (new-reputation uint))
+    (let
+        (
+            (member-info (unwrap! (map-get? members member) ERR_NOT_MEMBER))
+        )
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (<= new-reputation u1000) ERR_INVALID_REPUTATION)
+        (map-set members member
+            (merge member-info {reputation-score: new-reputation})
+        )
+        (ok true)
+    )
+)
+
 (define-public (set-voting-parameters (min-period uint) (quorum uint))
     (begin
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
         (var-set min-voting-period min-period)
         (var-set quorum-threshold quorum)
+        (ok true)
+    )
+)
+
+(define-public (toggle-reputation-multiplier (enabled bool))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (var-set reputation-multiplier-enabled enabled)
         (ok true)
     )
 )
@@ -210,7 +263,8 @@
 (define-read-only (get-voting-parameters)
     {
         min-voting-period: (var-get min-voting-period),
-        quorum-threshold: (var-get quorum-threshold)
+        quorum-threshold: (var-get quorum-threshold),
+        reputation-multiplier-enabled: (var-get reputation-multiplier-enabled)
     }
 )
 
@@ -276,11 +330,37 @@
         (
             (member-info (unwrap! (map-get? members member) u0))
             (base-power (get voting-power member-info))
+            (reputation (get reputation-score member-info))
+            (has-delegated (is-some (map-get? delegations member)))
         )
-        (match (map-get? delegations member)
-            delegation u0
-            base-power
+        (if has-delegated
+            u0
+            (if (var-get reputation-multiplier-enabled)
+                (calculate-reputation-weighted-power base-power reputation)
+                base-power
+            )
         )
+    )
+)
+
+(define-read-only (calculate-reputation-weighted-power (base-power uint) (reputation uint))
+    (let
+        (
+            (reputation-bonus (/ reputation u20))
+        )
+        (+ base-power reputation-bonus)
+    )
+)
+
+(define-read-only (get-member-reputation (member principal))
+    (match (map-get? members member)
+        member-info (some {
+            reputation-score: (get reputation-score member-info),
+            proposals-created: (get proposals-created member-info),
+            votes-cast: (get votes-cast member-info),
+            successful-proposals: (get successful-proposals member-info)
+        })
+        none
     )
 )
 
