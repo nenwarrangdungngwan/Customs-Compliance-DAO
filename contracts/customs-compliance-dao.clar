@@ -11,6 +11,8 @@
 (define-constant ERR_CANNOT_DELEGATE_TO_SELF (err u108))
 (define-constant ERR_INVALID_DELEGATE (err u109))
 (define-constant ERR_INVALID_REPUTATION (err u110))
+(define-constant ERR_STANDARD_NOT_FOUND (err u111))
+(define-constant ERR_REFERENCE_ALREADY_SET (err u112))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var standard-counter uint u0)
@@ -64,6 +66,13 @@
         standard-type: (string-ascii 50),
         adopted-at: uint,
         proposal-id: uint
+    }
+)
+
+(define-map standard-references
+    uint
+    {
+        reference-hash: (buff 32)
     }
 )
 
@@ -250,6 +259,24 @@
 
 (define-read-only (get-standard (standard-id uint))
     (map-get? logistics-standards standard-id)
+)
+
+(define-read-only (get-standard-reference (standard-id uint))
+    (map-get? standard-references standard-id)
+)
+
+(define-public (set-standard-reference (standard-id uint) (reference-hash (buff 32)))
+    (let
+        (
+            (sender tx-sender)
+            (standard (unwrap! (map-get? logistics-standards standard-id) ERR_STANDARD_NOT_FOUND))
+            (proposal (unwrap! (map-get? proposals (get proposal-id standard)) ERR_PROPOSAL_NOT_FOUND))
+        )
+        (asserts! (or (is-eq sender CONTRACT_OWNER) (is-eq sender (get proposer proposal))) ERR_NOT_AUTHORIZED)
+        (asserts! (is-none (map-get? standard-references standard-id)) ERR_REFERENCE_ALREADY_SET)
+        (map-set standard-references standard-id {reference-hash: reference-hash})
+        (ok true)
+    )
 )
 
 (define-read-only (get-proposal-count)
